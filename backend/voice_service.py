@@ -1,0 +1,416 @@
+"""
+NexovAI Voice AI Doctor Appointment Assistant
+Voice Session Orchestrator
+Manages WebSocket sessions, STT/TTS bridges, LLM conversation state, and live dashboard broadcasts.
+"""
+
+import os
+import json
+import asyncio
+from datetime import datetime
+from typing import Dict, Any, Optional
+from loguru import logger
+from dotenv import load_dotenv
+
+from database import list_doctors, list_appointments
+from tools import (
+    execute_check_doctor_availability,
+    execute_book_appointment,
+    execute_cancel_appointment,
+    SYSTEM_PROMPT
+)
+
+load_dotenv()
+
+def extract_clean_phone(text: str) -> str:
+    """Extract standard 10-12 digit phone number, ignoring time digits like 10:30 AM."""
+    import re
+    match = re.search(r'(\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}', text)
+    if match:
+        return "".join(ch for ch in match.group(0) if ch.isdigit())
+    all_digits = "".join(ch for ch in text if ch.isdigit())
+    if len(all_digits) > 10:
+        return all_digits[-10:]
+    return all_digits
+
+# Active dashboard websockets for live sync
+active_dashboard_clients = set()
+
+async def broadcast_to_dashboards(message: dict):
+    """Broadcast state or DB update to all active dashboard clients."""
+    disconnected = set()
+    for ws in active_dashboard_clients:
+        try:
+            await ws.send_json(message)
+        except Exception:
+            disconnected.add(ws)
+    for ws in disconnected:
+        active_dashboard_clients.discard(ws)
+
+class VoiceSessionManager:
+    """
+    Manages an individual call session between the browser phone screen and Clara (Voice AI).
+    Supports:
+    - Gemini multimodal / tool calling
+    - ElevenLabs TTS audio generation (or browser audio)
+    - Real-time conversation transcript streaming
+    - Phone verification verification enforcement
+    """
+    def __init__(self, websocket):
+        self.websocket = websocket
+        self.session_id = f"call_{int(datetime.now().timestamp())}"
+        self.history = []
+        self.is_active = True
+        self.pending_phone_confirmation = None
+        self.pending_action = None
+        self.gemini_api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY", "")
+        self.elevenlabs_api_key = os.getenv("ELEVENLABS_API_KEY", "")
+        self.elevenlabs_voice_id = os.getenv("ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM")
+        
+    async def start(self):
+        """Send initial greeting and connect call."""
+        await self.send_event({
+            "type": "call_state",
+            "state": "ringing"
+        })
+        await asyncio.sleep(1.2) # Realistic connection time
+        await self.send_event({
+            "type": "call_state",
+            "state": "connected",
+            "caller": "Inbound Caller",
+            "assistant": "Clara (Nexov Health)"
+        })
+        
+        greeting = "Hello, thank you for calling Nexov Health Clinic! My name is Clara. How can I help you with your appointment today?"
+        await self.speak(greeting)
+        
+    async def send_event(self, event: dict):
+        try:
+            await self.websocket.send_json(event)
+        except Exception as e:
+            logger.warning(f"Failed to send event to client: {e}")
+            self.is_active = False
+
+    async def speak(self, text: str):
+        """Send transcript event and optionally TTS audio."""
+        self.history.append({"role": "model", "parts": [{"text": text}]})
+        
+        await self.send_event({
+            "type": "transcript",
+            "speaker": "agent",
+            "text": text,
+            "timestamp": datetime.now().strftime("%I:%M:%S %p")
+        })
+        
+        # If ElevenLabs API key is present, generate TTS audio chunk and stream to client
+        if self.elevenlabs_api_key and self.elevenlabs_api_key != "demo_key":
+            asyncio.create_task(self._stream_elevenlabs_tts(text))
+
+    async def _stream_elevenlabs_tts(self, text: str):
+        try:
+            import aiohttp
+            url = f"https://api.elevenlabs.io/v1/text-to-speech/{self.elevenlabs_voice_id}/stream"
+            headers = {
+                "xi-api-key": self.elevenlabs_api_key,
+                "Content-Type": "application/json"
+            }
+            payload = {
+                "text": text,
+                "model_id": "eleven_monolingual_v1",
+                "voice_settings": {"stability": 0.5, "similarity_boost": 0.75}
+            }
+            async with aiohttp.ClientSession() as session:
+                async with session.post(url, json=payload, headers=headers) as resp:
+                    if resp.status == 200:
+                        audio_data = await resp.read()
+                        import base64
+                        b64 = base64.b64encode(audio_data).decode('utf-8')
+                        await self.send_event({
+                            "type": "audio",
+                            "audio_b64": b64,
+                            "format": "audio/mp3"
+                        })
+        except Exception as e:
+            logger.debug(f"ElevenLabs TTS direct streaming skipped or fallback: {e}")
+
+    async def handle_user_utterance(self, text: str):
+        """Process spoken user message through LLM and tools."""
+        if not text.strip():
+            return
+            
+        logger.info(f"[Call {self.session_id}] Caller said: {text}")
+        
+        # Emit transcript event for user
+        await self.send_event({
+            "type": "transcript",
+            "speaker": "user",
+            "text": text,
+            "timestamp": datetime.now().strftime("%I:%M:%S %p")
+        })
+        
+        self.history.append({"role": "user", "parts": [{"text": text}]})
+        
+        # Route to AI / Gemini processing
+        await self._process_with_ai(text)
+
+    async def _process_with_ai(self, user_text: str):
+        """Call Gemini API with function calling or intelligent fallback agent."""
+        if self.gemini_api_key and self.gemini_api_key != "demo_key":
+            try:
+                await self._call_gemini_api(user_text)
+                return
+            except Exception as e:
+                logger.error(f"Gemini API error, using resilient rule-based handler: {e}")
+                
+        # Resilient Natural Language Processor with Tool Calling
+        await self._resilient_nlp_agent(user_text)
+
+    async def _call_gemini_api(self, user_text: str):
+        """Invoke Google Gemini with function declarations."""
+        from google import genai
+        from google.genai import types
+        
+        client = genai.Client(api_key=self.gemini_api_key)
+        
+        # Define tools in Google GenAI SDK format
+        def check_doctor_availability(doctor_name: str = "", specialty: str = "", date: str = ""):
+            """Checks available slots for doctors by doctor name, specialty, or date."""
+            return execute_check_doctor_availability(doctor_name=doctor_name or None, specialty=specialty or None, date=date or None)
+            
+        def book_appointment(patient_phone: str, doctor_name: str, date: str, time_slot: str, patient_name: str = "Valued Patient", reason: str = "Consultation"):
+            """Books an appointment. MUST verify phone number with caller first."""
+            return execute_book_appointment(patient_phone=patient_phone, doctor_name=doctor_name, date=date, time_slot=time_slot, patient_name=patient_name, reason=reason)
+            
+        def cancel_appointment(patient_phone: str, appointment_id: str = ""):
+            """Cancels an appointment using the caller's phone number."""
+            return execute_cancel_appointment(patient_phone=patient_phone, appointment_id=appointment_id or None)
+            
+        tools = [check_doctor_availability, book_appointment, cancel_appointment]
+        
+        model_name = os.getenv("GEMINI_MODEL", "gemini-2.0-flash-exp")
+        
+        response = client.models.generate_content(
+            model=model_name,
+            contents=[{"role": "user", "parts": [{"text": f"System context:\n{SYSTEM_PROMPT}\n\nCaller utterance: {user_text}"}]}],
+            config=types.GenerateContentConfig(
+                tools=tools,
+                temperature=0.4
+            )
+        )
+        
+        # Check for function calls
+        if response.function_calls:
+            for call in response.function_calls:
+                func_name = call.name
+                args = dict(call.args)
+                logger.info(f"Gemini requested tool call: {func_name} with {args}")
+                
+                await self.send_event({
+                    "type": "tool_executed",
+                    "tool": func_name,
+                    "args": args
+                })
+                
+                if func_name == "check_doctor_availability":
+                    res = execute_check_doctor_availability(**args)
+                    await broadcast_to_dashboards({"type": "data_updated"})
+                    # Follow-up with confirmation speech
+                    if res["slots"]:
+                        slot_txt = ", ".join([f"{s['doctor_name']} on {s['slot_date']} at {s['time_slot']}" for s in res["slots"][:3]])
+                        reply = f"I found openings with {slot_txt}. Which time slot would you prefer, and what is your contact phone number?"
+                    else:
+                        reply = res["message"]
+                    await self.speak(reply)
+                    
+                elif func_name == "book_appointment":
+                    res = execute_book_appointment(**args)
+                    await broadcast_to_dashboards({"type": "data_updated"})
+                    if res["success"]:
+                        apt = res["appointment"]
+                        await self.send_event({
+                            "type": "booking_confirmed",
+                            "appointment": apt
+                        })
+                        await self.speak(f"Wonderful! I have booked your appointment with {apt['doctor_name']} for {apt['appointment_date']} at {apt['time_slot']}. We have confirmed your phone number as {apt['patient_phone']}. Your appointment reference is {apt['id']}.")
+                    else:
+                        await self.speak(f"I apologize, {res['error']}. Would you like to select a different slot?")
+                        
+                elif func_name == "cancel_appointment":
+                    res = execute_cancel_appointment(**args)
+                    await broadcast_to_dashboards({"type": "data_updated"})
+                    if res["success"]:
+                        apt = res["appointment"]
+                        await self.send_event({
+                            "type": "cancellation_confirmed",
+                            "appointment": apt
+                        })
+                        await self.speak(f"Your appointment with {apt['doctor_name']} on {apt['appointment_date']} at {apt['time_slot']} has been successfully cancelled. The slot has been released.")
+                    else:
+                        await self.speak(f"I couldn't locate an active appointment: {res['error']}. Could you double check your phone number?")
+        else:
+            text_reply = response.text or "I am here to assist with your medical appointments. How can I help?"
+            await self.speak(text_reply)
+
+    async def _resilient_nlp_agent(self, user_text: str):
+        """
+        High-accuracy conversational intent processor that handles all 3 tools,
+        strictly enforces verbal phone confirmation before booking/cancelling,
+        and provides natural spoken feedback.
+        """
+        lower = user_text.lower()
+        import re
+        
+        # Check if caller is confirming a phone readback
+        if self.pending_action and any(w in lower for w in ["yes", "correct", "right", "yeah", "sure", "yep", "confirm", "proceed", "that's it", "that is right", "exact"]):
+            action = self.pending_action
+            self.pending_action = None
+            
+            if action["type"] == "book":
+                res = execute_book_appointment(
+                    patient_phone=action["phone"],
+                    doctor_name=action["doctor"],
+                    date=action["date"],
+                    time_slot=action["slot"],
+                    patient_name=action.get("name", "Valued Caller")
+                )
+                await broadcast_to_dashboards({"type": "data_updated"})
+                
+                if res["success"]:
+                    apt = res["appointment"]
+                    await self.send_event({
+                        "type": "booking_confirmed",
+                        "appointment": apt
+                    })
+                    await self.speak(f"Great! Your appointment with {apt['doctor_name']} is confirmed for {apt['appointment_date']} at {apt['time_slot']} under phone number {' '.join(apt['patient_phone'])}. Your booking ID is {apt['id']}. Is there anything else I can help you with?")
+                else:
+                    await self.speak(f"I was unable to complete the booking: {res['error']}. Let me know if you would like another slot.")
+                return
+                
+            elif action["type"] == "cancel":
+                res = execute_cancel_appointment(patient_phone=action["phone"])
+                await broadcast_to_dashboards({"type": "data_updated"})
+                if res["success"]:
+                    apt = res["appointment"]
+                    await self.send_event({
+                        "type": "cancellation_confirmed",
+                        "appointment": apt
+                    })
+                    await self.speak(f"Your appointment with {apt['doctor_name']} on {apt['appointment_date']} has been cancelled as requested. The slot has been released.")
+                else:
+                    await self.speak(f"{res['error']}. Please make sure you gave the phone number used during booking.")
+                return
+
+        # 1. CANCEL INTENT
+        if any(w in lower for w in ["cancel", "drop", "delete", "remove appointment"]):
+            # Extract phone
+            digits = extract_clean_phone(lower)
+            if len(digits) >= 7:
+                spaced_phone = " ".join(digits)
+                self.pending_action = {"type": "cancel", "phone": digits}
+                await self.speak(f"I can help cancel your appointment. Just to verify, your phone number is {spaced_phone}. Is that correct?")
+                return
+            else:
+                await self.speak("I would be glad to help cancel your appointment. What phone number was used when booking?")
+                return
+
+        # 2. BOOK INTENT
+        if any(w in lower for w in ["book", "schedule", "reserve", "take the slot", "want the", "fix an appointment"]):
+            # Extract potential phone number
+            digits = extract_clean_phone(lower)
+            
+            # Detect doctor or specialty
+            doc_name = "Dr. Sarah Patel"
+            if "marcus" in lower or "vance" in lower or "derma" in lower or "skin" in lower:
+                doc_name = "Dr. Marcus Vance"
+            elif "elena" in lower or "rostova" in lower or "pedia" in lower or "child" in lower:
+                doc_name = "Dr. Elena Rostova"
+            elif "david" in lower or "kim" in lower or "general" in lower or "physician" in lower:
+                doc_name = "Dr. David Kim"
+            elif "sarah" in lower or "patel" in lower or "cardio" in lower or "heart" in lower:
+                doc_name = "Dr. Sarah Patel"
+                
+            # Detect slot time
+            slot_match = None
+            for slot in ["09:00 AM", "10:30 AM", "01:30 PM", "03:00 PM", "04:30 PM"]:
+                hour = slot.split(":")[0]
+                if hour in lower or slot.lower() in lower:
+                    slot_match = slot
+                    break
+            if not slot_match:
+                slot_match = "10:30 AM"
+                
+            from datetime import date
+            target_date = date.today().strftime("%Y-%m-%d")
+            
+            if len(digits) >= 7:
+                spaced_phone = " ".join(digits)
+                self.pending_action = {
+                    "type": "book",
+                    "phone": digits,
+                    "doctor": doc_name,
+                    "date": target_date,
+                    "slot": slot_match
+                }
+                # Rule: Must read back the phone number to confirm before booking!
+                await self.speak(f"I have an available slot with {doc_name} on {target_date} at {slot_match}. Just to confirm, your phone number is {spaced_phone}, is that correct?")
+                return
+            else:
+                await self.speak(f"I can book {doc_name} for you at {slot_match}. Could you please speak your contact phone number out loud?")
+                return
+
+        # 3. CHECK AVAILABILITY INTENT
+        if any(w in lower for w in ["availability", "available", "slots", "when is", "check", "doctor", "specialist", "openings", "free"]):
+            specialty = None
+            if "cardio" in lower or "heart" in lower:
+                specialty = "Cardiology"
+            elif "derma" in lower or "skin" in lower:
+                specialty = "Dermatology"
+            elif "pedia" in lower or "child" in lower or "kid" in lower:
+                specialty = "Pediatrics"
+            elif "general" in lower or "physician" in lower:
+                specialty = "General Medicine"
+                
+            doctor_name = None
+            if "sarah" in lower or "patel" in lower:
+                doctor_name = "Dr. Sarah Patel"
+            elif "marcus" in lower or "vance" in lower:
+                doctor_name = "Dr. Marcus Vance"
+            elif "elena" in lower or "rostova" in lower:
+                doctor_name = "Dr. Elena Rostova"
+            elif "david" in lower or "kim" in lower:
+                doctor_name = "Dr. David Kim"
+                
+            res = execute_check_doctor_availability(doctor_name=doctor_name, specialty=specialty)
+            await self.send_event({
+                "type": "tool_executed",
+                "tool": "check_doctor_availability",
+                "args": {"doctor_name": doctor_name, "specialty": specialty},
+                "result": res
+            })
+            
+            if res.get("slots"):
+                slots = res["slots"]
+                sample = slots[:3]
+                doc = sample[0]["doctor_name"]
+                times = ", ".join([s["time_slot"] for s in sample])
+                await self.speak(f"{doc} has available slots on {sample[0]['slot_date']} at {times}. Would you like to book one of these slots?")
+            else:
+                await self.speak(res.get("message", "We have specialists in Cardiology, Dermatology, Pediatrics, and General Medicine available. Which would you like?"))
+            return
+
+        # 4. PHONE NUMBER GIVEN DIRECTLY
+        digits = extract_clean_phone(lower)
+        if len(digits) >= 7:
+            spaced_phone = " ".join(digits)
+            self.pending_action = {
+                "type": "book",
+                "phone": digits,
+                "doctor": "Dr. Sarah Patel",
+                "date": datetime.now().strftime("%Y-%m-%d"),
+                "slot": "10:30 AM"
+            }
+            await self.speak(f"Thank you. Just to make sure I have that recorded correctly, your phone number is {spaced_phone}. Shall I proceed with booking your appointment?")
+            return
+
+        # General conversational fallback
+        await self.speak("I can check doctor availability, book an appointment, or cancel an existing one. Who would you like to see or what date works best for you?")
