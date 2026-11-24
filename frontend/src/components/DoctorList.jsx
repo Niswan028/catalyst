@@ -4,15 +4,19 @@ import { Stethoscope, Calendar, Clock, Star, MapPin, DollarSign, UserCheck, Spar
 export default function DoctorList({ doctors, onSlotClick }) {
   const [selectedDateIndex, setSelectedDateIndex] = useState(0);
 
-  // Generate date tabs
-  const today = new Date();
-  const dates = [
-    { label: 'Today', dateStr: today.toISOString().split('T')[0] },
-    { label: 'Tomorrow', dateStr: new Date(today.getTime() + 86400000).toISOString().split('T')[0] },
-    { label: 'Day After', dateStr: new Date(today.getTime() + 172800000).toISOString().split('T')[0] }
-  ];
+  // Extract unique dates dynamically from doctor slots to guarantee 100% match with database
+  const uniqueDates = Array.from(
+    new Set(doctors.flatMap(d => (d.slots || []).map(s => s.slot_date)))
+  ).sort();
 
-  const currentDateStr = dates[selectedDateIndex]?.dateStr;
+  const dates = uniqueDates.length > 0
+    ? uniqueDates.slice(0, 3).map((dStr, idx) => ({
+        label: idx === 0 ? 'Today' : idx === 1 ? 'Tomorrow' : 'Day After',
+        dateStr: dStr
+      }))
+    : [{ label: 'Today', dateStr: new Date().toISOString().split('T')[0] }];
+
+  const currentDateStr = dates[selectedDateIndex]?.dateStr || dates[0]?.dateStr;
 
   return (
     <div className="glass-panel rounded-3xl p-6 border border-slate-800 shadow-xl">
@@ -63,7 +67,11 @@ export default function DoctorList({ doctors, onSlotClick }) {
                 <img 
                   src={doc.avatar} 
                   alt={doc.name} 
-                  className="w-14 h-14 rounded-2xl object-cover border border-slate-700 shadow-md flex-shrink-0"
+                  onError={(e) => {
+                    e.target.onerror = null;
+                    e.target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(doc.name)}&background=0D9488&color=fff&bold=true`;
+                  }}
+                  className="w-14 h-14 rounded-2xl object-cover border border-slate-700 shadow-md flex-shrink-0 bg-slate-800"
                 />
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between">

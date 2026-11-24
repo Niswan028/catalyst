@@ -290,6 +290,10 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
                 <img 
                   src="https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&q=80&w=256&h=256" 
                   alt="Clara AI Receptionist" 
+                  onError={(e) => {
+                    e.target.onerror = null;
+                    e.target.src = "https://ui-avatars.com/api/?name=Clara+AI&background=10B981&color=fff&bold=true";
+                  }}
                   className="w-full h-full object-cover"
                 />
               </div>
