@@ -366,8 +366,8 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
               key={idx}
               className={`flex flex-col ${t.speaker === 'user' ? 'items-end' : 'items-start'}`}
             >
-              <span className="text-[10px] text-slate-400 mb-0.5 px-1 font-mono">
-                {t.speaker === 'agent' ? 'CLARA (AI)' : 'YOU (CALLER)'} • {t.timestamp}
+              <span className="text-[10px] text-slate-400 mb-0.5 px-1">
+                {t.speaker === 'agent' ? 'Clara • Care Dispatcher' : 'You'} <span className="opacity-60 text-[9px]">• {t.timestamp}</span>
               </span>
               <div 
                 className={`max-w-[86%] rounded-2xl px-3.5 py-2.5 leading-relaxed ${
@@ -405,26 +405,23 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
           )}
         </div>
 
-        {/* Quick Demo Utterance Chips (FDE Convenience) */}
+        {/* Spoken Action Quick Chips */}
         {callState === 'connected' && (
-          <div className="py-1">
-            <p className="text-[10px] text-slate-400 font-semibold mb-1 px-1">QUICK VOICE SUGGESTIONS:</p>
-            <div className="flex flex-wrap gap-1">
-              {[
-                "Check Dr. Sarah Patel availability",
-                "Book 10:30 AM with Dr. Patel, phone is 9876543210",
-                "Yes, that's correct, confirm booking",
-                "Cancel my appointment for 9876543210"
-              ].map((chip, idx) => (
-                <button
-                  key={idx}
-                  onClick={() => sendUtterance(chip)}
-                  className="text-[10px] px-2 py-1 rounded-full bg-slate-800/80 hover:bg-emerald-500/20 text-slate-300 hover:text-emerald-300 border border-slate-700/60 transition-all text-left"
-                >
-                  "{chip}"
-                </button>
-              ))}
-            </div>
+          <div className="flex flex-wrap gap-1.5 py-1">
+            {[
+              { label: "Check Dr. Patel slots", text: "Can you check if Dr. Sarah Patel has open slots?" },
+              { label: "Book 10:30 AM (9876543210)", text: "Please book the 10:30 AM slot. My phone number is 9876543210." },
+              { label: "Confirm: Yes, correct", text: "Yes, that is my correct phone number." },
+              { label: "Cancel for 9876543210", text: "I need to cancel my appointment for 9876543210." }
+            ].map((chip, idx) => (
+              <button
+                key={idx}
+                onClick={() => sendUtterance(chip.text)}
+                className="text-[11px] px-2.5 py-1 rounded-full bg-slate-800/90 hover:bg-emerald-500/20 text-slate-300 hover:text-emerald-300 border border-slate-700/60 transition-all font-medium"
+              >
+                {chip.label}
+              </button>
+            ))}
           </div>
         )}
 

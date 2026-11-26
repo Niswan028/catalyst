@@ -22,14 +22,46 @@ from tools import (
 
 load_dotenv()
 
+WORD_TO_DIGIT = {
+    "zero": "0", "oh": "0", "one": "1", "two": "2", "three": "3",
+    "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9"
+}
+
+def words_to_digits(text: str) -> str:
+    """Converts spoken word numbers ('nine eight seven...') into digit string."""
+    tokens = text.lower().replace("-", " ").split()
+    converted = []
+    for t in tokens:
+        clean = "".join(ch for ch in t if ch.isalnum())
+        if clean in WORD_TO_DIGIT:
+            converted.append(WORD_TO_DIGIT[clean])
+        else:
+            converted.append(t)
+    return " ".join(converted)
+
 def extract_clean_phone(text: str) -> str:
-    """Extract standard 10-12 digit phone number, ignoring time digits like 10:30 AM."""
+    """Extract standard 10-digit phone number from either digits or spoken words, ignoring time slots like 10:30 AM."""
     import re
-    match = re.search(r'(\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}', text)
+    normalized = words_to_digits(text)
+    
+    # 1. Look for explicit standard telephone regex (e.g. +1 987 654 3210, 987-654-3210, (987) 654-3210)
+    match = re.search(r'(\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}', normalized)
     if match:
-        return "".join(ch for ch in match.group(0) if ch.isdigit())
-    all_digits = "".join(ch for ch in text if ch.isdigit())
-    if len(all_digits) > 10:
+        extracted = "".join(ch for ch in match.group(0) if ch.isdigit())
+        if len(extracted) >= 10:
+            return extracted[-10:]
+            
+    # 2. Look for sequence of 10 digits separated by spaces (e.g. "9 8 7 6 5 4 3 2 1 0")
+    space_digits = re.findall(r'(?:\b\d\b[\s-]*){7,12}', normalized)
+    if space_digits:
+        combined = "".join(ch for ch in space_digits[-1] if ch.isdigit())
+        if len(combined) >= 10:
+            return combined[-10:]
+            
+    # 3. Strip times (e.g. 10:30, 9:00, 1:30) then collect remaining digits
+    text_without_times = re.sub(r'\b\d{1,2}:\d{2}\s*(?:am|pm)?\b', '', normalized, flags=re.IGNORECASE)
+    all_digits = "".join(ch for ch in text_without_times if ch.isdigit())
+    if len(all_digits) >= 10:
         return all_digits[-10:]
     return all_digits
 
@@ -297,7 +329,7 @@ class VoiceSessionManager:
                     })
                     await self.speak(f"Your appointment with {apt['doctor_name']} on {apt['appointment_date']} has been cancelled as requested. The slot has been released.")
                 else:
-                    await self.speak(f"{res['error']}. Please make sure you gave the phone number used during booking.")
+                    await self.speak(f"I checked our records, but could not find an active appointment under phone number {' '.join(action['phone'])}. Would you like me to check available doctor slots to book one instead?")
                 return
 
         # 1. CANCEL INTENT
@@ -339,8 +371,14 @@ class VoiceSessionManager:
             if not slot_match:
                 slot_match = "10:30 AM"
                 
-            from datetime import date
-            target_date = date.today().strftime("%Y-%m-%d")
+            from datetime import date, timedelta
+            today_dt = date.today()
+            if "tomorrow" in lower:
+                target_date = (today_dt + timedelta(days=1)).strftime("%Y-%m-%d")
+            elif "day after" in lower:
+                target_date = (today_dt + timedelta(days=2)).strftime("%Y-%m-%d")
+            else:
+                target_date = today_dt.strftime("%Y-%m-%d")
             
             if len(digits) >= 7:
                 spaced_phone = " ".join(digits)
@@ -380,11 +418,20 @@ class VoiceSessionManager:
             elif "david" in lower or "kim" in lower:
                 doctor_name = "Dr. David Kim"
                 
-            res = execute_check_doctor_availability(doctor_name=doctor_name, specialty=specialty)
+            from datetime import date, timedelta
+            req_date = None
+            if "tomorrow" in lower:
+                req_date = (date.today() + timedelta(days=1)).strftime("%Y-%m-%d")
+            elif "today" in lower:
+                req_date = date.today().strftime("%Y-%m-%d")
+            elif "day after" in lower:
+                req_date = (date.today() + timedelta(days=2)).strftime("%Y-%m-%d")
+                
+            res = execute_check_doctor_availability(doctor_name=doctor_name, specialty=specialty, date=req_date)
             await self.send_event({
                 "type": "tool_executed",
                 "tool": "check_doctor_availability",
-                "args": {"doctor_name": doctor_name, "specialty": specialty},
+                "args": {"doctor_name": doctor_name, "specialty": specialty, "date": req_date},
                 "result": res
             })
             
