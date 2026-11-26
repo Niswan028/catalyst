@@ -38,7 +38,7 @@ DEFAULT_DOCTORS = [
         "specialty": "Pediatrics",
         "experience": "12 years",
         "rating": 4.9,
-        "avatar": "https://images.unsplash.com/photo-1594824813626-d62fbc97c36a?auto=format&fit=crop&q=80&w=256&h=256",
+        "avatar": "https://images.unsplash.com/photo-1551836022-d5d88e9218df?auto=format&fit=crop&q=80&w=256&h=256",
         "room": "Suite 204, Children's Clinic",
         "fee": "$85"
     },

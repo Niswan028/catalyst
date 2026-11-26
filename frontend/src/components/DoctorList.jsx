@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { Stethoscope, Calendar, Clock, Star, MapPin, DollarSign, UserCheck, Sparkles } from 'lucide-react';
+import { Stethoscope, Calendar, Clock, Star, MapPin, DollarSign, Lock, Check } from 'lucide-react';
+import { sounds } from '../utils/audio';
 
 export default function DoctorList({ doctors, onSlotClick }) {
   const [selectedDateIndex, setSelectedDateIndex] = useState(0);
 
-  // Extract unique dates dynamically from doctor slots to guarantee 100% match with database
+  // Extract unique dates dynamically from doctor slots
   const uniqueDates = Array.from(
     new Set(doctors.flatMap(d => (d.slots || []).map(s => s.slot_date)))
   ).sort();
@@ -19,30 +20,32 @@ export default function DoctorList({ doctors, onSlotClick }) {
   const currentDateStr = dates[selectedDateIndex]?.dateStr || dates[0]?.dateStr;
 
   return (
-    <div className="glass-panel rounded-3xl p-6 border border-slate-800 shadow-xl">
+    <div className="titanium-panel rounded-3xl p-6 sm:p-7">
+      
+      {/* Header & Date Navigation */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <div className="flex items-center gap-2">
-            <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-              <Stethoscope className="w-5 h-5" />
-            </div>
-            <h2 className="text-lg font-bold text-white tracking-tight">Physicians & Consultation Slots</h2>
+            <span className="w-2 h-2 rounded-full bg-emerald-400" />
+            <h2 className="text-base font-bold text-white tracking-tight uppercase font-mono text-[13px]">
+              Physicians & Consultation Schedule
+            </h2>
           </div>
-          <p className="text-xs text-slate-400 mt-1">
-            Live bookable schedules for outpatient consultations
+          <p className="text-xs text-zinc-400 mt-0.5">
+            Real-time outpatient availability across clinic departments
           </p>
         </div>
 
-        {/* Date Selector Tabs */}
-        <div className="flex items-center bg-slate-900/90 p-1 rounded-2xl border border-slate-800 self-start sm:self-auto">
+        {/* Minimal Date Capsule Switcher */}
+        <div className="flex items-center bg-[#0a0f1d] p-1 rounded-2xl border border-white/[0.08] self-start sm:self-auto">
           {dates.map((d, idx) => (
             <button
               key={d.dateStr}
-              onClick={() => setSelectedDateIndex(idx)}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-medium transition-all ${
+              onClick={() => { sounds.playClick(); setSelectedDateIndex(idx); }}
+              className={`px-3.5 py-1.5 rounded-xl text-xs transition-all font-medium ${
                 selectedDateIndex === idx
-                  ? 'bg-emerald-500 text-slate-950 shadow-md font-semibold'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-emerald-400 text-black font-semibold shadow-sm'
+                  : 'text-zinc-400 hover:text-white'
               }`}
             >
               {d.label}
@@ -51,65 +54,61 @@ export default function DoctorList({ doctors, onSlotClick }) {
         </div>
       </div>
 
-      {/* Doctors Grid */}
+      {/* Grid of Clinicians */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {doctors.map((doc) => {
-          // Filter slots for current selected date
           const dateSlots = (doc.slots || []).filter(s => s.slot_date === currentDateStr);
           const availableCount = dateSlots.filter(s => s.is_available === 1).length;
 
           return (
             <div 
               key={doc.id}
-              className="bg-slate-900/60 rounded-2xl p-4 border border-slate-800/80 hover:border-emerald-500/30 transition-all group"
+              className="titanium-card rounded-2xl p-4 sm:p-5 transition-all group"
             >
-              <div className="flex items-start gap-3.5">
-                <img 
-                  src={doc.avatar} 
-                  alt={doc.name} 
-                  onError={(e) => {
-                    e.target.onerror = null;
-                    e.target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(doc.name)}&background=0D9488&color=fff&bold=true`;
-                  }}
-                  className="w-14 h-14 rounded-2xl object-cover border border-slate-700 shadow-md flex-shrink-0 bg-slate-800"
-                />
+              <div className="flex items-start gap-4">
+                <div className="relative">
+                  <img 
+                    src={doc.avatar} 
+                    alt={doc.name} 
+                    onError={(e) => {
+                      e.target.onerror = null;
+                      e.target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(doc.name)}&background=0F172A&color=34D399&bold=true`;
+                    }}
+                    className="w-14 h-14 rounded-2xl object-cover border border-white/10 shadow-md flex-shrink-0 bg-slate-900"
+                  />
+                  <span className="absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-[#0e1422]" />
+                </div>
+
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-bold text-white truncate group-hover:text-emerald-400 transition-colors">
                       {doc.name}
                     </h3>
-                    <span className="flex items-center gap-1 text-[11px] text-amber-400 font-semibold bg-amber-400/10 px-2 py-0.5 rounded-full">
-                      <Star className="w-3 h-3 fill-amber-400" />
-                      {doc.rating}
+                    <span className="text-[11px] text-amber-300 font-semibold flex items-center gap-1 font-mono">
+                      ★ {doc.rating}
                     </span>
                   </div>
 
-                  <p className="text-xs text-emerald-400 font-medium">{doc.specialty}</p>
+                  <p className="text-xs text-emerald-400 font-medium mt-0.5">{doc.specialty}</p>
 
-                  <div className="flex items-center gap-3 text-[11px] text-slate-400 mt-1">
-                    <span className="flex items-center gap-1 truncate">
-                      <MapPin className="w-3 h-3 text-slate-500" />
-                      {doc.room}
-                    </span>
+                  <div className="flex items-center gap-3 text-[11px] text-zinc-400 mt-1">
+                    <span className="truncate">{doc.room}</span>
                     <span>•</span>
-                    <span>{doc.experience}</span>
+                    <span className="font-mono text-zinc-300">{doc.fee}</span>
                   </div>
                 </div>
               </div>
 
               {/* Slots Section */}
-              <div className="mt-3.5 pt-3 border-t border-slate-800/80">
+              <div className="mt-4 pt-3.5 border-t border-white/[0.06]">
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-[11px] text-slate-400 font-medium flex items-center gap-1">
-                    <Clock className="w-3 h-3 text-emerald-400" />
-                    Available Times:
-                  </span>
+                  <span className="text-[11px] text-zinc-400 font-medium">Available Openings</span>
                   <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full ${
                     availableCount > 0 
                       ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' 
-                      : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
+                      : 'bg-zinc-800 text-zinc-500'
                   }`}>
-                    {availableCount} {availableCount === 1 ? 'slot' : 'slots'} open
+                    {availableCount} open
                   </span>
                 </div>
 
@@ -120,20 +119,24 @@ export default function DoctorList({ doctors, onSlotClick }) {
                       <button
                         key={sIdx}
                         disabled={!isAvailable}
-                        onClick={() => onSlotClick && onSlotClick(doc, s.time_slot, currentDateStr)}
-                        className={`text-xs px-2.5 py-1 rounded-lg font-mono transition-all flex items-center gap-1 ${
+                        onClick={() => {
+                          sounds.playClick();
+                          if (onSlotClick) onSlotClick(doc, s.time_slot, currentDateStr);
+                        }}
+                        className={`slot-pill text-xs px-3 py-1.5 rounded-xl font-mono transition-all flex items-center gap-1.5 ${
                           isAvailable
-                            ? 'bg-slate-800 hover:bg-emerald-500/20 text-slate-200 hover:text-emerald-300 border border-slate-700 hover:border-emerald-500/40 cursor-pointer'
-                            : 'bg-slate-900/40 text-slate-600 border border-slate-800/50 line-through cursor-not-allowed'
+                            ? 'bg-white/[0.05] hover:bg-emerald-400 hover:text-black text-zinc-200 border border-white/[0.08] hover:border-emerald-400 cursor-pointer'
+                            : 'bg-white/[0.02] text-zinc-600 border border-transparent cursor-not-allowed line-through'
                         }`}
-                        title={isAvailable ? `Click to mention ${s.time_slot} to Clara` : 'Booked'}
+                        title={isAvailable ? `Click to call Clara for ${s.time_slot}` : 'Slot already booked'}
                       >
-                        {s.time_slot}
+                        {isAvailable ? null : <Lock className="w-2.5 h-2.5 opacity-60" />}
+                        <span>{s.time_slot}</span>
                       </button>
                     );
                   })}
                   {dateSlots.length === 0 && (
-                    <span className="text-xs text-slate-500 italic">No schedule published for this date</span>
+                    <span className="text-xs text-zinc-500 italic py-1">No schedule for this date</span>
                   )}
                 </div>
               </div>

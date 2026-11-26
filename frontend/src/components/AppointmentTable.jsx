@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { 
-  CalendarCheck, Phone, User, Clock, CheckCircle2, 
-  XCircle, Search, Filter, RefreshCw, AlertCircle, ShieldCheck
+  CalendarCheck, Phone, Search, CheckCircle2, 
+  XCircle, ShieldCheck, X
 } from 'lucide-react';
+import { sounds } from '../utils/audio';
 
 export default function AppointmentTable({ appointments, onCancelAppointment, updatedRowId }) {
   const [searchPhone, setSearchPhone] = useState('');
@@ -19,42 +20,52 @@ export default function AppointmentTable({ appointments, onCancelAppointment, up
   });
 
   return (
-    <div className="glass-panel rounded-3xl p-6 border border-slate-800 shadow-xl">
+    <div className="titanium-panel rounded-3xl p-6 sm:p-7">
+      
+      {/* Table Header and Controls */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <div className="flex items-center gap-2">
-            <div className="p-2 rounded-xl bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
-              <CalendarCheck className="w-5 h-5" />
-            </div>
-            <h2 className="text-lg font-bold text-white tracking-tight">Confirmed Bookings & Patients</h2>
+            <span className="w-2 h-2 rounded-full bg-cyan-400" />
+            <h2 className="text-base font-bold text-white tracking-tight uppercase font-mono text-[13px]">
+              Confirmed Appointments Directory
+            </h2>
           </div>
-          <p className="text-xs text-slate-400 mt-1">
-            Real-time outpatient appointment log and verified phone directory
+          <p className="text-xs text-zinc-400 mt-0.5">
+            Voice-booked clinical schedule roster & patient records
           </p>
         </div>
 
-        {/* Search and Filters */}
-        <div className="flex items-center gap-2">
+        {/* Search & Status Filters */}
+        <div className="flex items-center gap-2.5">
           <div className="relative">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
             <input 
               type="text"
               value={searchPhone}
               onChange={(e) => setSearchPhone(e.target.value)}
-              placeholder="Search phone or patient..."
-              className="pl-8 pr-3 py-1.5 bg-slate-900/90 border border-slate-800 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500 w-44 sm:w-56"
+              placeholder="Search by phone..."
+              className="pl-8 pr-7 py-1.5 bg-[#0a0f1d] border border-white/[0.08] rounded-xl text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-cyan-500 w-40 sm:w-48 transition-colors"
             />
+            {searchPhone && (
+              <button 
+                onClick={() => setSearchPhone('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
           </div>
 
-          <div className="flex bg-slate-900/90 p-1 rounded-xl border border-slate-800">
+          <div className="flex bg-[#0a0f1d] p-1 rounded-xl border border-white/[0.08]">
             {['ALL', 'CONFIRMED', 'CANCELLED'].map((st) => (
               <button
                 key={st}
-                onClick={() => setStatusFilter(st)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all ${
+                onClick={() => { sounds.playClick(); setStatusFilter(st); }}
+                className={`px-3 py-1 rounded-lg text-[11px] font-medium transition-all ${
                   statusFilter === st
-                    ? 'bg-cyan-500/20 text-cyan-300 font-semibold'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-white/10 text-white font-semibold'
+                    : 'text-zinc-400 hover:text-white'
                 }`}
               >
                 {st}
@@ -64,20 +75,20 @@ export default function AppointmentTable({ appointments, onCancelAppointment, up
         </div>
       </div>
 
-      {/* Table */}
+      {/* Roster Table */}
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead>
-            <tr className="border-b border-slate-800/80 text-slate-400 font-mono text-[11px]">
-              <th className="pb-3 font-semibold">REF ID</th>
-              <th className="pb-3 font-semibold">PATIENT / PHONE</th>
-              <th className="pb-3 font-semibold">DOCTOR & SERVICE</th>
-              <th className="pb-3 font-semibold">DATE & TIME</th>
-              <th className="pb-3 font-semibold">STATUS</th>
-              <th className="pb-3 font-semibold text-right">ACTION</th>
+            <tr className="border-b border-white/[0.08] text-zinc-500 font-mono text-[10px] tracking-wider uppercase">
+              <th className="pb-3 font-semibold">Pass ID</th>
+              <th className="pb-3 font-semibold">Patient & Verified Phone</th>
+              <th className="pb-3 font-semibold">Clinician & Department</th>
+              <th className="pb-3 font-semibold">Date & Time</th>
+              <th className="pb-3 font-semibold">Status</th>
+              <th className="pb-3 font-semibold text-right">Action</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-800/50">
+          <tbody className="divide-y divide-white/[0.05]">
             {filtered.map((apt) => {
               const isConfirmed = apt.status === 'CONFIRMED';
               const isHighlighted = updatedRowId === apt.id;
@@ -85,69 +96,70 @@ export default function AppointmentTable({ appointments, onCancelAppointment, up
               return (
                 <tr 
                   key={apt.id}
-                  className={`transition-colors hover:bg-slate-800/30 ${
-                    isHighlighted ? 'highlight-pulse' : ''
+                  className={`transition-colors hover:bg-white/[0.02] ${
+                    isHighlighted ? 'highlight-luminous' : ''
                   }`}
                 >
-                  {/* Ref ID */}
+                  {/* Reference ID */}
                   <td className="py-3.5 font-mono text-emerald-400 font-semibold">
                     {apt.id}
                   </td>
 
-                  {/* Patient & Phone */}
+                  {/* Patient & Verified Phone */}
                   <td className="py-3.5">
-                    <div className="font-semibold text-white">{apt.patient_name || 'Inbound Caller'}</div>
-                    <div className="flex items-center gap-1.5 text-slate-400 text-[11px] mt-0.5">
-                      <Phone className="w-3 h-3 text-emerald-400" />
-                      <span className="font-mono text-slate-300 font-bold tracking-wide">
+                    <div className="font-semibold text-white">{apt.patient_name || 'Caller'}</div>
+                    <div className="flex items-center gap-1.5 text-zinc-400 text-[11px] mt-0.5">
+                      <span className="font-mono text-zinc-300 font-semibold tracking-wide">
                         {apt.patient_phone}
                       </span>
-                      <span className="text-[9px] bg-emerald-500/10 text-emerald-400 px-1 rounded flex items-center gap-0.5" title="Verified by caller voice out loud">
+                      <span className="text-[9px] bg-emerald-500/10 text-emerald-400 px-1.5 py-0.5 rounded flex items-center gap-0.5 font-mono">
                         <ShieldCheck className="w-2.5 h-2.5" />
-                        voice-verified
+                        verified
                       </span>
                     </div>
                   </td>
 
-                  {/* Doctor & Specialty */}
+                  {/* Clinician */}
                   <td className="py-3.5">
                     <div className="font-semibold text-white">{apt.doctor_name}</div>
-                    <div className="text-[11px] text-slate-400">{apt.specialty}</div>
+                    <div className="text-[11px] text-zinc-400">{apt.specialty}</div>
                   </td>
 
-                  {/* Date & Time */}
+                  {/* Schedule */}
                   <td className="py-3.5 font-mono">
-                    <div className="text-white font-medium">{apt.appointment_date}</div>
+                    <div className="text-zinc-200">{apt.appointment_date}</div>
                     <div className="text-emerald-400 text-[11px] font-semibold">{apt.time_slot}</div>
                   </td>
 
-                  {/* Status Pill */}
+                  {/* Status */}
                   <td className="py-3.5">
                     {isConfirmed ? (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono">
                         <CheckCircle2 className="w-3 h-3" />
                         CONFIRMED
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/10 text-rose-400 border border-rose-500/20">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/10 text-rose-400 border border-rose-500/20 font-mono">
                         <XCircle className="w-3 h-3" />
                         CANCELLED
                       </span>
                     )}
                   </td>
 
-                  {/* Action */}
+                  {/* Cancel Action */}
                   <td className="py-3.5 text-right">
                     {isConfirmed ? (
                       <button
-                        onClick={() => onCancelAppointment && onCancelAppointment(apt)}
-                        className="px-2.5 py-1 rounded-lg text-[11px] text-rose-400 hover:text-white bg-rose-500/10 hover:bg-rose-500 border border-rose-500/20 transition-all font-medium"
-                        title="Cancel appointment"
+                        onClick={() => {
+                          sounds.playClick();
+                          if (onCancelAppointment) onCancelAppointment(apt);
+                        }}
+                        className="px-2.5 py-1 rounded-lg text-[11px] text-zinc-400 hover:text-rose-400 hover:bg-rose-500/10 border border-white/[0.08] hover:border-rose-500/30 transition-all font-medium"
                       >
-                        Cancel Slot
+                        Release Slot
                       </button>
                     ) : (
-                      <span className="text-slate-600 font-mono text-[11px]">Released</span>
+                      <span className="text-zinc-600 font-mono text-[11px]">Released</span>
                     )}
                   </td>
                 </tr>
@@ -156,9 +168,8 @@ export default function AppointmentTable({ appointments, onCancelAppointment, up
 
             {filtered.length === 0 && (
               <tr>
-                <td colSpan="6" className="py-8 text-center text-slate-500">
-                  <AlertCircle className="w-6 h-6 mx-auto mb-1 text-slate-600" />
-                  No appointments found matching your search.
+                <td colSpan="6" className="py-8 text-center text-zinc-500 italic">
+                  No appointments found matching search criteria.
                 </td>
               </tr>
             )}
