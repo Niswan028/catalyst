@@ -91,6 +91,66 @@ def extract_clean_phone(text: str) -> str:
         return all_digits[-10:]
     return all_digits
 
+def format_human_date(date_str: str) -> str:
+    """Converts '2026-11-27' into natural speech: 'today', 'tomorrow', or 'Friday, November 27th'."""
+    try:
+        from datetime import datetime, date, timedelta
+        target_dt = datetime.strptime(date_str.strip(), "%Y-%m-%d").date()
+        today = date.today()
+        if target_dt == today:
+            return "today"
+        elif target_dt == today + timedelta(days=1):
+            return "tomorrow"
+        else:
+            day = target_dt.day
+            suffix = "th" if 11 <= day <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
+            return target_dt.strftime(f"%A, %B {day}{suffix}")
+    except Exception:
+        return date_str
+
+def format_human_slots(slots: list, requested_doctor: Optional[str] = None) -> str:
+    """Formats available slots into clean, non-repetitive natural English."""
+    if not slots:
+        return "There are currently no open slots matching that request."
+        
+    # If a specific doctor was requested or all slots belong to one doctor
+    first_doc = requested_doctor or slots[0].get("doctor_name", "Dr. Sarah Patel")
+    doc_slots = [s for s in slots if requested_doctor and requested_doctor.lower() in s.get("doctor_name", "").lower()]
+    
+    if doc_slots:
+        target_slots = doc_slots
+        doctor_name = target_slots[0].get("doctor_name", first_doc)
+    else:
+        # Match slots for the primary doctor
+        target_slots = [s for s in slots if s.get("doctor_name") == first_doc]
+        if not target_slots:
+            target_slots = slots
+            doctor_name = slots[0].get("doctor_name", "Our clinic")
+        else:
+            doctor_name = first_doc
+
+    # Deduplicate time slots while preserving order
+    unique_times = []
+    seen = set()
+    for s in target_slots:
+        t = s.get("time_slot")
+        if t and t not in seen:
+            seen.add(t)
+            unique_times.append(t)
+            
+    date_human = format_human_date(target_slots[0].get("slot_date", ""))
+    
+    if not unique_times:
+        return f"{doctor_name} has no remaining openings {date_human}."
+    elif len(unique_times) == 1:
+        time_text = unique_times[0]
+    elif len(unique_times) == 2:
+        time_text = f"{unique_times[0]} and {unique_times[1]}"
+    else:
+        time_text = f"{', '.join(unique_times[:2])}, and {unique_times[2]}"
+        
+    return f"{doctor_name} has available openings {date_human} at {time_text}. Would you like to book one of these slots?"
+
 # Active dashboard websockets for live sync
 active_dashboard_clients = set()
 
@@ -272,12 +332,10 @@ class VoiceSessionManager:
                 if func_name == "check_doctor_availability":
                     res = execute_check_doctor_availability(**args)
                     await broadcast_to_dashboards({"type": "data_updated"})
-                    # Follow-up with confirmation speech
-                    if res["slots"]:
-                        slot_txt = ", ".join([f"{s['doctor_name']} on {s['slot_date']} at {s['time_slot']}" for s in res["slots"][:3]])
-                        reply = f"I found openings with {slot_txt}. Which time slot would you prefer, and what is your contact phone number?"
+                    if res.get("slots"):
+                        reply = format_human_slots(res["slots"], requested_doctor=args.get("doctor_name"))
                     else:
-                        reply = res["message"]
+                        reply = res.get("message", "No available slots found.")
                     await self.speak(reply)
                     
                 elif func_name == "book_appointment":
@@ -285,11 +343,12 @@ class VoiceSessionManager:
                     await broadcast_to_dashboards({"type": "data_updated"})
                     if res["success"]:
                         apt = res["appointment"]
+                        human_date = format_human_date(apt['appointment_date'])
                         await self.send_event({
                             "type": "booking_confirmed",
                             "appointment": apt
                         })
-                        await self.speak(f"Wonderful! I have booked your appointment with {apt['doctor_name']} for {apt['appointment_date']} at {apt['time_slot']}. We have confirmed your phone number as {apt['patient_phone']}. Your appointment reference is {apt['id']}.")
+                        await self.speak(f"Wonderful! I have booked your appointment with {apt['doctor_name']} for {human_date} at {apt['time_slot']}. We have confirmed your phone number as {' '.join(apt['patient_phone'])}. Your booking reference is {apt['id']}.")
                     else:
                         await self.speak(f"I apologize, {res['error']}. Would you like to select a different slot?")
                         
@@ -298,11 +357,12 @@ class VoiceSessionManager:
                     await broadcast_to_dashboards({"type": "data_updated"})
                     if res["success"]:
                         apt = res["appointment"]
+                        human_date = format_human_date(apt['appointment_date'])
                         await self.send_event({
                             "type": "cancellation_confirmed",
                             "appointment": apt
                         })
-                        await self.speak(f"Your appointment with {apt['doctor_name']} on {apt['appointment_date']} at {apt['time_slot']} has been successfully cancelled. The slot has been released.")
+                        await self.speak(f"Your appointment with {apt['doctor_name']} for {human_date} at {apt['time_slot']} has been successfully cancelled. The slot has been released.")
                     else:
                         await self.speak(f"I couldn't locate an active appointment: {res['error']}. Could you double check your phone number?")
         else:
@@ -347,11 +407,12 @@ class VoiceSessionManager:
                         
                         if res["success"]:
                             apt = res["appointment"]
+                            human_date = format_human_date(apt['appointment_date'])
                             await self.send_event({
                                 "type": "booking_confirmed",
                                 "appointment": apt
                             })
-                            await self.speak(f"Great! Your appointment with {apt['doctor_name']} is confirmed for {apt['appointment_date']} at {apt['time_slot']} under phone number {' '.join(apt['patient_phone'])}. Your booking ID is {apt['id']}. Is there anything else I can help you with?")
+                            await self.speak(f"Great! Your appointment with {apt['doctor_name']} is confirmed for {human_date} at {apt['time_slot']} under phone number {' '.join(apt['patient_phone'])}. Your booking ID is {apt['id']}. Is there anything else I can help you with?")
                         else:
                             await self.speak(f"I was unable to complete the booking: {res['error']}. Let me know if you would like another slot.")
                         return
@@ -361,11 +422,12 @@ class VoiceSessionManager:
                         await broadcast_to_dashboards({"type": "data_updated"})
                         if res["success"]:
                             apt = res["appointment"]
+                            human_date = format_human_date(apt['appointment_date'])
                             await self.send_event({
                                 "type": "cancellation_confirmed",
                                 "appointment": apt
                             })
-                            await self.speak(f"Your appointment with {apt['doctor_name']} on {apt['appointment_date']} has been cancelled as requested. The slot has been released.")
+                            await self.speak(f"Your appointment with {apt['doctor_name']} for {human_date} has been cancelled as requested. The slot has been released.")
                         else:
                             await self.speak(f"I checked our records, but could not find an active appointment under phone number {' '.join(action['phone'])}. Would you like me to check available doctor slots to book one instead?")
                         return
@@ -499,8 +561,9 @@ class VoiceSessionManager:
                     "date": target_date,
                     "slot": slot_match
                 }
+                human_date = format_human_date(target_date)
                 # Rule: Must read back the phone number to confirm before booking!
-                await self.speak(f"I have an available slot with {doc_name} on {target_date} at {slot_match}. Just to confirm, your phone number is {spaced_phone}, is that correct?")
+                await self.speak(f"I have an available slot with {doc_name} {human_date} at {slot_match}. Just to confirm, your phone number is {spaced_phone}, is that correct?")
                 return
             else:
                 self.pending_action = {
@@ -554,11 +617,8 @@ class VoiceSessionManager:
             })
             
             if res.get("slots"):
-                slots = res["slots"]
-                sample = slots[:3]
-                doc = sample[0]["doctor_name"]
-                times = ", ".join([s["time_slot"] for s in sample])
-                await self.speak(f"{doc} has available slots on {sample[0]['slot_date']} at {times}. Would you like to book one of these slots?")
+                reply = format_human_slots(res["slots"], requested_doctor=doctor_name)
+                await self.speak(reply)
             else:
                 await self.speak(res.get("message", "We have specialists in Cardiology, Dermatology, Pediatrics, and General Medicine available. Which would you like?"))
             return
