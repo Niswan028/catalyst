@@ -91,6 +91,24 @@ def extract_clean_phone(text: str) -> str:
         return all_digits[-10:]
     return all_digits
 
+def extract_time_slot(text: str) -> str:
+    """Accurately detects clinic time slots from natural speech/STT formats like '1.30pm', '1:30 pm', '3pm', 'nine am', etc."""
+    import re
+    t = text.lower().replace(".", ":").strip()
+    
+    if re.search(r'\b(0?1:30|1\s+30|130|one\s+thirty|1\s*pm)\b', t) or "1:30" in t:
+        return "01:30 PM"
+    if re.search(r'\b(0?4:30|4\s+30|430|four\s+thirty|4\s*pm)\b', t) or "4:30" in t:
+        return "04:30 PM"
+    if re.search(r'\b(0?3:00|3\s*pm|three\s*pm|three)\b', t) or "3:00" in t:
+        return "03:00 PM"
+    if re.search(r'\b(10:30|10\s+30|1030|ten\s+thirty|10\s*am)\b', t) or "10:30" in t:
+        return "10:30 AM"
+    if re.search(r'\b(0?9:00|9\s*am|nine\s*am|nine)\b', t) or "9:00" in t:
+        return "09:00 AM"
+        
+    return "10:30 AM"
+
 def clean_spoken_text(text: str) -> str:
     """Cleans text specifically for natural text-to-speech pronunciation."""
     import re
@@ -551,15 +569,8 @@ class VoiceSessionManager:
             elif "sarah" in lower or "patel" in lower or "cardio" in lower or "heart" in lower:
                 doc_name = "Dr. Sarah Patel"
                 
-            # Detect slot time
-            slot_match = None
-            for slot in ["09:00 AM", "10:30 AM", "01:30 PM", "03:00 PM", "04:30 PM"]:
-                hour = slot.split(":")[0]
-                if hour in lower or slot.lower() in lower:
-                    slot_match = slot
-                    break
-            if not slot_match:
-                slot_match = "10:30 AM"
+            # Detect slot time accurately
+            slot_match = extract_time_slot(lower)
                 
             from datetime import date, timedelta
             today_dt = date.today()
