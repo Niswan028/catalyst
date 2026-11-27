@@ -18,6 +18,8 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
   const [liveTranscript, setLiveTranscript] = useState('');
   const [micMode, setMicMode] = useState('tap'); // 'tap' | 'auto'
   const [language, setLanguage] = useState('en-IN'); // 'en-IN' | 'en-US'
+  const [availableVoices, setAvailableVoices] = useState([]);
+  const [selectedVoiceName, setSelectedVoiceName] = useState('');
 
   const wsRef = useRef(null);
   const recognitionRef = useRef(null);
@@ -29,9 +31,53 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
   const liveTranscriptRef = useRef('');
   const micModeRef = useRef('tap');
   const languageRef = useRef('en-IN');
+  const selectedVoiceNameRef = useRef('');
   const silenceTimerRef = useRef(null);
   const lastAgentUtteranceRef = useRef('');
   const callStateRef = useRef('ringing');
+
+  // Load and filter English voices properly across browsers
+  useEffect(() => {
+    const loadVoices = () => {
+      if (!('speechSynthesis' in window)) return;
+      const all = window.speechSynthesis.getVoices();
+      if (!all || all.length === 0) return;
+
+      // Filter exclusively English voices so no non-English/regional phonetic voice is ever used
+      const englishVoices = all.filter(v => 
+        v.lang && (v.lang.startsWith('en') || v.lang.startsWith('EN'))
+      );
+      const voiceList = englishVoices.length > 0 ? englishVoices : all;
+      setAvailableVoices(voiceList);
+
+      // Pick the best natural English female voice
+      if (!selectedVoiceNameRef.current) {
+        const preferred = voiceList.find(v => 
+          v.name.includes('Natural') || 
+          v.name.includes('Google US English') ||
+          v.name.includes('Google UK English Female') ||
+          v.name.includes('Jenny') || 
+          v.name.includes('Zira') || 
+          v.name.includes('Samantha') || 
+          v.name.includes('Heera') ||
+          v.name.includes('Neerja')
+        ) || voiceList.find(v => v.lang === 'en-US') || voiceList[0];
+
+        if (preferred) {
+          setSelectedVoiceName(preferred.name);
+          selectedVoiceNameRef.current = preferred.name;
+        }
+      }
+    };
+
+    loadVoices();
+    if (window.speechSynthesis && window.speechSynthesis.onvoiceschanged !== undefined) {
+      window.speechSynthesis.onvoiceschanged = loadVoices;
+    }
+    return () => {
+      if (window.speechSynthesis) window.speechSynthesis.onvoiceschanged = null;
+    };
+  }, []);
 
   // Sync refs with states
   useEffect(() => { isMutedRef.current = isMuted; }, [isMuted]);
@@ -39,6 +85,7 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
   useEffect(() => { micModeRef.current = micMode; }, [micMode]);
   useEffect(() => { languageRef.current = language; }, [language]);
   useEffect(() => { isListeningRef.current = isListening; }, [isListening]);
+  useEffect(() => { selectedVoiceNameRef.current = selectedVoiceName; }, [selectedVoiceName]);
 
   // Auto-scroll transcript smoothly
   useEffect(() => {
@@ -338,6 +385,22 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
     liveTranscriptRef.current = '';
   };
 
+  const cleanTextForSpeech = (raw) => {
+    if (!raw) return '';
+    let t = raw;
+    // Replace Dr. or Dr with Doctor so speech engine never says "Drive"
+    t = t.replace(/\bDr\.\s*/gi, 'Doctor ');
+    t = t.replace(/\bDr\s+/gi, 'Doctor ');
+    // Strip leading zero in times (01:30 PM -> 1:30 PM, 09:00 AM -> 9:00 AM)
+    t = t.replace(/\b0(\d:\d{2}\s*(?:AM|PM|am|pm)?)\b/gi, '$1');
+    // Clean ISO dates if any (2026-11-27 -> today)
+    t = t.replace(/\b\d{4}-11-27\b/g, 'today');
+    t = t.replace(/\b\d{4}-11-28\b/g, 'tomorrow');
+    // Clean APT- references (APT-1001 -> appointment reference 1 0 0 1)
+    t = t.replace(/\bAPT-(\d+)\b/gi, (_, id) => `appointment reference ${id.split('').join(' ')}`);
+    return t;
+  };
+
   const speakWithBrowser = (text) => {
     if (!('speechSynthesis' in window)) return;
     window.speechSynthesis.cancel();
@@ -347,18 +410,37 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
     isSpeakingRef.current = true;
     setIsSpeaking(true);
 
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.rate = 1.05;
+    const spokenText = cleanTextForSpeech(text);
+    const utterance = new SpeechSynthesisUtterance(spokenText);
+    utterance.rate = 1.0;
     utterance.pitch = 1.0;
-    
-    const voices = window.speechSynthesis.getVoices();
-    const naturalVoice = voices.find(v => 
-      v.name.includes('Samantha') || 
-      v.name.includes('Natural') || 
-      v.name.includes('Jenny') || 
-      (v.lang === 'en-US' && v.name.includes('Female'))
-    );
-    if (naturalVoice) utterance.voice = naturalVoice;
+    utterance.lang = 'en-US'; // Guarantee English language tag
+
+    const allVoices = window.speechSynthesis.getVoices();
+    if (selectedVoiceNameRef.current) {
+      const match = allVoices.find(v => v.name === selectedVoiceNameRef.current);
+      if (match) {
+        utterance.voice = match;
+        utterance.lang = match.lang;
+      }
+    } else {
+      // Pick best English voice
+      const best = allVoices.find(v => 
+        v.lang.startsWith('en') && (
+          v.name.includes('Natural') || 
+          v.name.includes('Google US English') ||
+          v.name.includes('Jenny') || 
+          v.name.includes('Zira') || 
+          v.name.includes('Samantha') ||
+          v.name.includes('Heera')
+        )
+      ) || allVoices.find(v => v.lang.startsWith('en'));
+
+      if (best) {
+        utterance.voice = best;
+        utterance.lang = best.lang;
+      }
+    }
 
     const onFinish = () => {
       // Allow 800ms cooldown for laptop speaker acoustics and room reverb to dissipate completely
@@ -374,6 +456,10 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
     utterance.onend = onFinish;
     utterance.onerror = onFinish;
     window.speechSynthesis.speak(utterance);
+  };
+
+  const testVoice = () => {
+    speakWithBrowser("Hello! I am Doctor Clara, your clinical assistant at Nexov Health.");
   };
 
   const playAudioBase64 = (b64) => {
@@ -541,16 +627,16 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
             <span>{formatTimer(duration)}</span>
           </div>
 
-          {/* Audio Engine Mode & Language Switcher Toolbar */}
+          {/* Audio Engine Mode, Voice & Language Switcher Toolbar */}
           {callState === 'connected' && (
-            <div className="flex items-center justify-center gap-2 mt-2">
+            <div className="flex flex-wrap items-center justify-center gap-1.5 mt-2">
               <button
                 type="button"
                 onClick={() => switchLanguage(language === 'en-IN' ? 'en-US' : 'en-IN')}
                 className="px-2 py-0.5 rounded-full bg-white/[0.06] hover:bg-white/10 border border-white/10 text-[9.5px] font-mono text-zinc-300 transition-colors flex items-center gap-1"
                 title="Click to toggle between Indian English and US English speech recognition"
               >
-                <span>{language === 'en-IN' ? '🇮🇳 English (India)' : '🇺🇸 English (US)'}</span>
+                <span>{language === 'en-IN' ? '🇮🇳 Indian Accent' : '🇺🇸 US Accent'}</span>
               </button>
               <button
                 type="button"
@@ -560,6 +646,36 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
               >
                 <span>{micMode === 'tap' ? '🎙️ Tap-to-Talk' : '🔄 Hands-Free'}</span>
               </button>
+
+              {/* Voice Selector Pill & Instant Test */}
+              {availableVoices.length > 0 && (
+                <div className="flex items-center gap-1 bg-white/[0.06] border border-white/10 rounded-full px-2 py-0.5 text-[9.5px] font-mono text-cyan-300">
+                  <Volume2 className="w-2.5 h-2.5 text-cyan-400" />
+                  <select
+                    value={selectedVoiceName}
+                    onChange={(e) => {
+                      setSelectedVoiceName(e.target.value);
+                      selectedVoiceNameRef.current = e.target.value;
+                    }}
+                    className="bg-transparent text-cyan-200 outline-none text-[9.5px] cursor-pointer max-w-[95px] truncate"
+                    title="Choose synthesizer voice"
+                  >
+                    {availableVoices.map((v, i) => (
+                      <option key={i} value={v.name} className="bg-zinc-900 text-white">
+                        {v.name.replace(/(Desktop|Online \(Natural\)|English \(United States\)|English \(India\))/gi, '').trim() || v.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={testVoice}
+                    className="ml-0.5 px-1 py-0.2 rounded bg-cyan-500/20 hover:bg-cyan-500/40 text-cyan-200 font-bold text-[9px]"
+                    title="Play voice preview"
+                  >
+                    Test
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

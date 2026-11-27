@@ -91,6 +91,21 @@ def extract_clean_phone(text: str) -> str:
         return all_digits[-10:]
     return all_digits
 
+def clean_spoken_text(text: str) -> str:
+    """Cleans text specifically for natural text-to-speech pronunciation."""
+    import re
+    # Expand "Dr." / "Dr " to "Doctor"
+    t = re.sub(r'\bDr\.\s*', 'Doctor ', text)
+    t = re.sub(r'\bDr\s+', 'Doctor ', t)
+    # Strip leading zero from times (01:30 PM -> 1:30 PM, 09:00 AM -> 9:00 AM)
+    t = re.sub(r'\b0(\d:\d{2}\s*(?:AM|PM|am|pm))\b', r'\1', t)
+    # Naturalize APT codes (APT-64231 -> appointment reference 6 4 2 3 1)
+    def clean_apt(m):
+        code = " ".join(m.group(1))
+        return f"appointment reference {code}"
+    t = re.sub(r'\bAPT-(\d+)\b', clean_apt, t)
+    return t
+
 def format_human_date(date_str: str) -> str:
     """Converts '2026-11-27' into natural speech: 'today', 'tomorrow', or 'Friday, November 27th'."""
     try:
@@ -113,15 +128,13 @@ def format_human_slots(slots: list, requested_doctor: Optional[str] = None) -> s
     if not slots:
         return "There are currently no open slots matching that request."
         
-    # If a specific doctor was requested or all slots belong to one doctor
-    first_doc = requested_doctor or slots[0].get("doctor_name", "Dr. Sarah Patel")
+    first_doc = requested_doctor or slots[0].get("doctor_name", "Doctor Sarah Patel")
     doc_slots = [s for s in slots if requested_doctor and requested_doctor.lower() in s.get("doctor_name", "").lower()]
     
     if doc_slots:
         target_slots = doc_slots
         doctor_name = target_slots[0].get("doctor_name", first_doc)
     else:
-        # Match slots for the primary doctor
         target_slots = [s for s in slots if s.get("doctor_name") == first_doc]
         if not target_slots:
             target_slots = slots
@@ -129,11 +142,16 @@ def format_human_slots(slots: list, requested_doctor: Optional[str] = None) -> s
         else:
             doctor_name = first_doc
 
-    # Deduplicate time slots while preserving order
+    # Replace Dr. with Doctor in speech
+    doctor_speech = doctor_name.replace("Dr.", "Doctor").replace("Dr ", "Doctor ")
+
+    # Deduplicate time slots while preserving order and stripping leading zeros
     unique_times = []
     seen = set()
     for s in target_slots:
-        t = s.get("time_slot")
+        t = s.get("time_slot", "").strip()
+        if t.startswith("0"):
+            t = t[1:]
         if t and t not in seen:
             seen.add(t)
             unique_times.append(t)
@@ -141,7 +159,7 @@ def format_human_slots(slots: list, requested_doctor: Optional[str] = None) -> s
     date_human = format_human_date(target_slots[0].get("slot_date", ""))
     
     if not unique_times:
-        return f"{doctor_name} has no remaining openings {date_human}."
+        return f"{doctor_speech} has no remaining openings {date_human}."
     elif len(unique_times) == 1:
         time_text = unique_times[0]
     elif len(unique_times) == 2:
@@ -149,7 +167,7 @@ def format_human_slots(slots: list, requested_doctor: Optional[str] = None) -> s
     else:
         time_text = f"{', '.join(unique_times[:2])}, and {unique_times[2]}"
         
-    return f"{doctor_name} has available openings {date_human} at {time_text}. Would you like to book one of these slots?"
+    return f"{doctor_speech} has available openings {date_human} at {time_text}. Would you like to book one of these slots?"
 
 # Active dashboard websockets for live sync
 active_dashboard_clients = set()
