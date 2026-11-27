@@ -24,19 +24,45 @@ load_dotenv()
 
 WORD_TO_DIGIT = {
     "zero": "0", "oh": "0", "one": "1", "two": "2", "three": "3",
-    "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9"
+    "four": "4", "for": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9"
 }
 
 def words_to_digits(text: str) -> str:
-    """Converts spoken word numbers ('nine eight seven...') into digit string."""
-    tokens = text.lower().replace("-", " ").split()
+    """Converts spoken word numbers ('nine eight seven...', 'double nine') into digit string."""
+    tokens = text.lower().replace("-", " ").replace(".", " ").split()
     converted = []
-    for t in tokens:
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
         clean = "".join(ch for ch in t if ch.isalnum())
+        
+        # Handle "double five" -> "5 5", "triple nine" -> "9 9 9"
+        if clean == "double" and i + 1 < len(tokens):
+            next_t = "".join(ch for ch in tokens[i+1] if ch.isalnum())
+            if next_t in WORD_TO_DIGIT:
+                converted.extend([WORD_TO_DIGIT[next_t], WORD_TO_DIGIT[next_t]])
+                i += 2
+                continue
+            elif next_t.isdigit():
+                converted.extend([next_t, next_t])
+                i += 2
+                continue
+        elif clean == "triple" and i + 1 < len(tokens):
+            next_t = "".join(ch for ch in tokens[i+1] if ch.isalnum())
+            if next_t in WORD_TO_DIGIT:
+                converted.extend([WORD_TO_DIGIT[next_t], WORD_TO_DIGIT[next_t], WORD_TO_DIGIT[next_t]])
+                i += 2
+                continue
+            elif next_t.isdigit():
+                converted.extend([next_t, next_t, next_t])
+                i += 2
+                continue
+
         if clean in WORD_TO_DIGIT:
             converted.append(WORD_TO_DIGIT[clean])
         else:
             converted.append(t)
+        i += 1
     return " ".join(converted)
 
 def extract_clean_phone(text: str) -> str:
@@ -51,7 +77,7 @@ def extract_clean_phone(text: str) -> str:
         if len(extracted) >= 10:
             return extracted[-10:]
             
-    # 2. Look for sequence of 10 digits separated by spaces (e.g. "9 8 7 6 5 4 3 2 1 0")
+    # 2. Look for sequence of digits separated by spaces (e.g. "9 8 7 6 5 4 3 2 1 0")
     space_digits = re.findall(r'(?:\b\d\b[\s-]*){7,12}', normalized)
     if space_digits:
         combined = "".join(ch for ch in space_digits[-1] if ch.isdigit())
@@ -287,54 +313,136 @@ class VoiceSessionManager:
         """
         High-accuracy conversational intent processor that handles all 3 tools,
         strictly enforces verbal phone confirmation before booking/cancelling,
-        and provides natural spoken feedback.
+        maintains conversation state across multi-turn exchanges, and provides natural spoken feedback.
         """
         lower = user_text.lower()
         import re
         
-        # Check if caller is confirming a phone readback
-        if self.pending_action and any(w in lower for w in ["yes", "correct", "right", "yeah", "sure", "yep", "confirm", "proceed", "that's it", "that is right", "exact"]):
-            action = self.pending_action
-            self.pending_action = None
+        # -------------------------------------------------------------
+        # 1. HANDLE CONVERSATIONAL STATE & PENDING VERIFICATION
+        # -------------------------------------------------------------
+        if self.pending_action:
+            action_type = self.pending_action.get("type")
             
-            if action["type"] == "book":
-                res = execute_book_appointment(
-                    patient_phone=action["phone"],
-                    doctor_name=action["doctor"],
-                    date=action["date"],
-                    time_slot=action["slot"],
-                    patient_name=action.get("name", "Valued Caller")
-                )
-                await broadcast_to_dashboards({"type": "data_updated"})
-                
-                if res["success"]:
-                    apt = res["appointment"]
-                    await self.send_event({
-                        "type": "booking_confirmed",
-                        "appointment": apt
-                    })
-                    await self.speak(f"Great! Your appointment with {apt['doctor_name']} is confirmed for {apt['appointment_date']} at {apt['time_slot']} under phone number {' '.join(apt['patient_phone'])}. Your booking ID is {apt['id']}. Is there anything else I can help you with?")
-                else:
-                    await self.speak(f"I was unable to complete the booking: {res['error']}. Let me know if you would like another slot.")
-                return
-                
-            elif action["type"] == "cancel":
-                res = execute_cancel_appointment(patient_phone=action["phone"])
-                await broadcast_to_dashboards({"type": "data_updated"})
-                if res["success"]:
-                    apt = res["appointment"]
-                    await self.send_event({
-                        "type": "cancellation_confirmed",
-                        "appointment": apt
-                    })
-                    await self.speak(f"Your appointment with {apt['doctor_name']} on {apt['appointment_date']} has been cancelled as requested. The slot has been released.")
-                else:
-                    await self.speak(f"I checked our records, but could not find an active appointment under phone number {' '.join(action['phone'])}. Would you like me to check available doctor slots to book one instead?")
-                return
+            # --- Subcase A: Waiting for verbal confirmation of phone readback ("book" or "cancel") ---
+            if action_type in ["book", "cancel"]:
+                # Positive confirmation
+                if any(w in lower for w in [
+                    "yes", "correct", "right", "yeah", "sure", "yep", "confirm", 
+                    "proceed", "that's it", "that is right", "exact", "cancel it", 
+                    "book it", "please do", "sounds good", "okay", "ok"
+                ]):
+                    action = self.pending_action
+                    self.pending_action = None
+                    
+                    if action["type"] == "book":
+                        res = execute_book_appointment(
+                            patient_phone=action["phone"],
+                            doctor_name=action["doctor"],
+                            date=action["date"],
+                            time_slot=action["slot"],
+                            patient_name=action.get("name", "Valued Caller")
+                        )
+                        await broadcast_to_dashboards({"type": "data_updated"})
+                        
+                        if res["success"]:
+                            apt = res["appointment"]
+                            await self.send_event({
+                                "type": "booking_confirmed",
+                                "appointment": apt
+                            })
+                            await self.speak(f"Great! Your appointment with {apt['doctor_name']} is confirmed for {apt['appointment_date']} at {apt['time_slot']} under phone number {' '.join(apt['patient_phone'])}. Your booking ID is {apt['id']}. Is there anything else I can help you with?")
+                        else:
+                            await self.speak(f"I was unable to complete the booking: {res['error']}. Let me know if you would like another slot.")
+                        return
+                        
+                    elif action["type"] == "cancel":
+                        res = execute_cancel_appointment(patient_phone=action["phone"])
+                        await broadcast_to_dashboards({"type": "data_updated"})
+                        if res["success"]:
+                            apt = res["appointment"]
+                            await self.send_event({
+                                "type": "cancellation_confirmed",
+                                "appointment": apt
+                            })
+                            await self.speak(f"Your appointment with {apt['doctor_name']} on {apt['appointment_date']} has been cancelled as requested. The slot has been released.")
+                        else:
+                            await self.speak(f"I checked our records, but could not find an active appointment under phone number {' '.join(action['phone'])}. Would you like me to check available doctor slots to book one instead?")
+                        return
 
-        # 1. CANCEL INTENT
+                # User corrects phone number
+                new_digits = extract_clean_phone(lower)
+                if len(new_digits) >= 7:
+                    self.pending_action["phone"] = new_digits
+                    spaced = " ".join(new_digits)
+                    await self.speak(f"Understood. Just to verify the corrected number, is {spaced} correct?")
+                    return
+
+                # User rejects / cancels action
+                if any(w in lower for w in ["no", "never mind", "stop", "don't", "wrong"]):
+                    self.pending_action = None
+                    await self.speak("No problem, I have cancelled that request. How else can I assist you with your healthcare needs today?")
+                    return
+
+            # --- Subcase B: Waiting for phone number to cancel an appointment ---
+            elif action_type == "awaiting_cancel_phone":
+                if any(w in lower for w in ["never mind", "don't cancel", "keep it", "stop"]):
+                    self.pending_action = None
+                    await self.speak("Understood, keeping your appointment. What else can I assist you with?")
+                    return
+                    
+                digits = extract_clean_phone(lower)
+                if len(digits) >= 7:
+                    spaced_phone = " ".join(digits)
+                    self.pending_action = {"type": "cancel", "phone": digits}
+                    await self.speak(f"I found your record for phone number {spaced_phone}. Just to verify, is that correct and would you like me to cancel it?")
+                    return
+                
+                # If caller asked another distinct intent instead
+                if not any(w in lower for w in ["availability", "doctor", "specialist", "slots", "book"]):
+                    # Stay locked in context!
+                    await self.speak("To locate your appointment for cancellation, could you please speak your 10-digit phone number?")
+                    return
+                else:
+                    self.pending_action = None  # switch to new intent below
+
+            # --- Subcase C: Waiting for phone number to book an appointment ---
+            elif action_type == "awaiting_book_phone":
+                if any(w in lower for w in ["never mind", "cancel", "stop"]):
+                    self.pending_action = None
+                    await self.speak("Understood, no appointment booked. How else can I help?")
+                    return
+
+                digits = extract_clean_phone(lower)
+                if len(digits) >= 7:
+                    spaced_phone = " ".join(digits)
+                    doc_name = self.pending_action.get("doctor", "Dr. Sarah Patel")
+                    slot = self.pending_action.get("slot", "10:30 AM")
+                    dt = self.pending_action.get("date", datetime.now().strftime("%Y-%m-%d"))
+                    
+                    self.pending_action = {
+                        "type": "book",
+                        "phone": digits,
+                        "doctor": doc_name,
+                        "date": dt,
+                        "slot": slot
+                    }
+                    await self.speak(f"Thank you. Just to confirm before booking, your phone number is {spaced_phone}, is that correct?")
+                    return
+                
+                # If caller asked another distinct intent instead
+                if not any(w in lower for w in ["availability", "doctor", "specialist", "slots", "cancel"]):
+                    # Stay locked in context!
+                    doc_name = self.pending_action.get("doctor", "the doctor")
+                    await self.speak(f"Could you please state your 10-digit contact phone number so I can confirm your booking with {doc_name}?")
+                    return
+                else:
+                    self.pending_action = None  # switch to new intent below
+
+        # -------------------------------------------------------------
+        # 2. CANCEL INTENT
+        # -------------------------------------------------------------
         if any(w in lower for w in ["cancel", "drop", "delete", "remove appointment"]):
-            # Extract phone
             digits = extract_clean_phone(lower)
             if len(digits) >= 7:
                 spaced_phone = " ".join(digits)
@@ -342,12 +450,14 @@ class VoiceSessionManager:
                 await self.speak(f"I can help cancel your appointment. Just to verify, your phone number is {spaced_phone}. Is that correct?")
                 return
             else:
+                self.pending_action = {"type": "awaiting_cancel_phone"}
                 await self.speak("I would be glad to help cancel your appointment. What phone number was used when booking?")
                 return
 
-        # 2. BOOK INTENT
+        # -------------------------------------------------------------
+        # 3. BOOK INTENT
+        # -------------------------------------------------------------
         if any(w in lower for w in ["book", "schedule", "reserve", "take the slot", "want the", "fix an appointment"]):
-            # Extract potential phone number
             digits = extract_clean_phone(lower)
             
             # Detect doctor or specialty
@@ -393,10 +503,18 @@ class VoiceSessionManager:
                 await self.speak(f"I have an available slot with {doc_name} on {target_date} at {slot_match}. Just to confirm, your phone number is {spaced_phone}, is that correct?")
                 return
             else:
+                self.pending_action = {
+                    "type": "awaiting_book_phone",
+                    "doctor": doc_name,
+                    "date": target_date,
+                    "slot": slot_match
+                }
                 await self.speak(f"I can book {doc_name} for you at {slot_match}. Could you please speak your contact phone number out loud?")
                 return
 
-        # 3. CHECK AVAILABILITY INTENT
+        # -------------------------------------------------------------
+        # 4. CHECK AVAILABILITY INTENT
+        # -------------------------------------------------------------
         if any(w in lower for w in ["availability", "available", "slots", "when is", "check", "doctor", "specialist", "openings", "free"]):
             specialty = None
             if "cardio" in lower or "heart" in lower:
@@ -445,7 +563,9 @@ class VoiceSessionManager:
                 await self.speak(res.get("message", "We have specialists in Cardiology, Dermatology, Pediatrics, and General Medicine available. Which would you like?"))
             return
 
-        # 4. PHONE NUMBER GIVEN DIRECTLY
+        # -------------------------------------------------------------
+        # 5. PHONE NUMBER GIVEN DIRECTLY WITHOUT PRECEDING INTENT
+        # -------------------------------------------------------------
         digits = extract_clean_phone(lower)
         if len(digits) >= 7:
             spaced_phone = " ".join(digits)
@@ -456,8 +576,10 @@ class VoiceSessionManager:
                 "date": datetime.now().strftime("%Y-%m-%d"),
                 "slot": "10:30 AM"
             }
-            await self.speak(f"Thank you. Just to make sure I have that recorded correctly, your phone number is {spaced_phone}. Shall I proceed with booking your appointment?")
+            await self.speak(f"Thank you. Just to make sure I have that recorded correctly, your phone number is {spaced_phone}. Shall I proceed with booking your appointment with Dr. Sarah Patel?")
             return
 
-        # General conversational fallback
+        # -------------------------------------------------------------
+        # 6. GENERAL CONVERSATIONAL FALLBACK
+        # -------------------------------------------------------------
         await self.speak("I can check doctor availability, book an appointment, or cancel an existing one. Who would you like to see or what date works best for you?")

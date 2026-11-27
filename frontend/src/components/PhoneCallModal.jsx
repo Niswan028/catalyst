@@ -19,6 +19,19 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
   const recognitionRef = useRef(null);
   const timerRef = useRef(null);
   const scrollRef = useRef(null);
+  const isSpeakingRef = useRef(false);
+  const isMutedRef = useRef(false);
+  const lastAgentUtteranceRef = useRef('');
+  const callStateRef = useRef('ringing');
+
+  // Sync ref with state
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+  }, [isMuted]);
+
+  useEffect(() => {
+    callStateRef.current = callState;
+  }, [callState]);
 
   // Auto-scroll transcript smoothly
   useEffect(() => {
@@ -53,17 +66,36 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
       } catch (e) {}
       wsRef.current = null;
     }
+    stopListening();
+    recognitionRef.current = null;
+    window.speechSynthesis?.cancel();
+    isSpeakingRef.current = false;
+  };
+
+  const startListening = () => {
+    if (isMutedRef.current || isSpeakingRef.current || callStateRef.current !== 'connected') {
+      return;
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.start();
+      } catch (e) {
+        // Recognition already started or error
+      }
+    }
+  };
+
+  const stopListening = () => {
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
       } catch (e) {}
-      recognitionRef.current = null;
     }
-    window.speechSynthesis?.cancel();
   };
 
   const startCallSession = () => {
     setCallState('ringing');
+    callStateRef.current = 'ringing';
     setDuration(0);
     setTranscripts([]);
     setLastConfirmation(null);
@@ -96,6 +128,7 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
         sounds.stopRinging();
         sounds.playConnectChime();
         setCallState('connected');
+        callStateRef.current = 'connected';
         
         timerRef.current = setInterval(() => {
           setDuration(prev => prev + 1);
@@ -113,7 +146,7 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
       }]);
 
       if (msg.speaker === 'agent') {
-        setIsSpeaking(true);
+        lastAgentUtteranceRef.current = msg.text;
         if (msg.audio_b64) {
           playAudioBase64(msg.audio_b64);
         } else {
@@ -158,28 +191,45 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
       recognition.lang = 'en-US';
 
       recognition.onresult = (event) => {
+        // Discard any audio picked up while Clara is speaking or user is muted
+        if (isSpeakingRef.current || isMutedRef.current) {
+          console.log('[Phone] Suppressed microphone input during agent speech or mute');
+          return;
+        }
+
         const lastResult = event.results[event.results.length - 1];
         if (lastResult.isFinal) {
           const spokenText = lastResult[0].transcript.trim();
-          if (spokenText && !isMuted) {
-            sendUtterance(spokenText);
+          if (!spokenText) return;
+
+          // Acoustic echo filter: ignore if the transcription matches Clara's own utterance
+          const lowerSpoken = spokenText.toLowerCase();
+          const lowerAgent = (lastAgentUtteranceRef.current || '').toLowerCase();
+          if (lowerAgent && lowerAgent.includes(lowerSpoken) && lowerSpoken.length > 8) {
+            console.log('[Phone] Suppressed acoustic echo matching agent utterance:', spokenText);
+            return;
           }
+
+          sendUtterance(spokenText);
         }
       };
 
       recognition.onend = () => {
-        if (callState === 'connected' && recognitionRef.current) {
+        // Auto-restart recognition only if call is connected, not speaking, and not muted
+        if (callStateRef.current === 'connected' && !isSpeakingRef.current && !isMutedRef.current) {
           try { recognition.start(); } catch (e) {}
         }
       };
 
-      recognition.start();
       recognitionRef.current = recognition;
-    } catch (e) {}
+      startListening();
+    } catch (e) {
+      console.warn('SpeechRecognition initialization error:', e);
+    }
   };
 
   const sendUtterance = (text) => {
-    if (!text.trim()) return;
+    if (!text || !text.trim()) return;
     sounds.playClick();
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({
@@ -194,6 +244,11 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
     if (!('speechSynthesis' in window)) return;
     window.speechSynthesis.cancel();
 
+    // MUTE/STOP microphone while Clara speaks to avoid audio echo loop
+    stopListening();
+    isSpeakingRef.current = true;
+    setIsSpeaking(true);
+
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.rate = 1.05;
     utterance.pitch = 1.0;
@@ -207,19 +262,56 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
     );
     if (naturalVoice) utterance.voice = naturalVoice;
 
-    utterance.onend = () => setIsSpeaking(false);
-    utterance.onerror = () => setIsSpeaking(false);
+    const onFinish = () => {
+      // Allow 700ms cooldown for laptop speaker acoustics and room reverb to dissipate completely
+      setTimeout(() => {
+        isSpeakingRef.current = false;
+        setIsSpeaking(false);
+        startListening();
+      }, 700);
+    };
+
+    utterance.onend = onFinish;
+    utterance.onerror = onFinish;
     window.speechSynthesis.speak(utterance);
   };
 
   const playAudioBase64 = (b64) => {
     try {
+      stopListening();
+      isSpeakingRef.current = true;
+      setIsSpeaking(true);
+
       const audio = new Audio("data:audio/mp3;base64," + b64);
-      audio.onended = () => setIsSpeaking(false);
-      audio.onerror = () => setIsSpeaking(false);
+      const onFinish = () => {
+        setTimeout(() => {
+          isSpeakingRef.current = false;
+          setIsSpeaking(false);
+          startListening();
+        }, 700);
+      };
+
+      audio.onended = onFinish;
+      audio.onerror = onFinish;
       audio.play();
     } catch (e) {
+      isSpeakingRef.current = false;
       setIsSpeaking(false);
+      startListening();
+    }
+  };
+
+  const toggleMute = () => {
+    sounds.playClick();
+    const next = !isMuted;
+    setIsMuted(next);
+    isMutedRef.current = next;
+    if (next) {
+      stopListening();
+    } else {
+      if (!isSpeakingRef.current) {
+        startListening();
+      }
     }
   };
 
@@ -272,9 +364,15 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
             {callState === 'connected' && !lastConfirmation && (
               <div className="flex items-center justify-between w-full">
                 <div className="flex items-center gap-2">
-                  <span className={`w-2 h-2 rounded-full ${isSpeaking ? 'bg-emerald-400 animate-pulse' : 'bg-emerald-500'}`} />
+                  <span className={`w-2 h-2 rounded-full ${
+                    isSpeaking 
+                      ? 'bg-cyan-400 animate-pulse' 
+                      : isMuted 
+                        ? 'bg-amber-400' 
+                        : 'bg-emerald-400'
+                  }`} />
                   <span className="text-[11px] font-mono text-zinc-300 font-medium">
-                    {isSpeaking ? 'Clara Speaking' : 'Listening...'}
+                    {isSpeaking ? 'Clara Speaking' : isMuted ? 'Mic Muted' : 'Listening...'}
                   </span>
                 </div>
                 
@@ -283,7 +381,7 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
                   {[8, 14, 18, 12, 16, 9].map((h, i) => (
                     <div 
                       key={i}
-                      className="w-0.5 rounded-full bg-emerald-400 transition-all duration-150"
+                      className={`w-0.5 rounded-full transition-all duration-150 ${isSpeaking ? 'bg-cyan-400' : 'bg-emerald-400'}`}
                       style={{ 
                         height: isSpeaking ? `${Math.max(4, Math.random() * h)}px` : '3px' 
                       }}
@@ -419,6 +517,35 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
           )}
         </div>
 
+        {/* Live Mic & Audio State Indicator */}
+        {callState === 'connected' && (
+          <div className="px-5 py-1 flex items-center justify-between text-[10.5px] font-mono">
+            {isSpeaking ? (
+              <span className="flex items-center gap-1.5 text-cyan-300">
+                <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
+                Clara speaking (mic paused)
+              </span>
+            ) : isMuted ? (
+              <span className="flex items-center gap-1.5 text-amber-400">
+                <MicOff className="w-3 h-3 text-amber-400" />
+                Mic muted (tap mic to unmute)
+              </span>
+            ) : (
+              <span className="flex items-center gap-1.5 text-emerald-400">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+                Mic listening • Speak or tap
+              </span>
+            )}
+            <button 
+              type="button"
+              onClick={toggleMute}
+              className="text-zinc-500 hover:text-zinc-300 underline text-[10px]"
+            >
+              {isMuted ? 'Unmute' : 'Mute'}
+            </button>
+          </div>
+        )}
+
         {/* Minimal Tactile Action Chips */}
         {callState === 'connected' && (
           <div className="px-4 py-1.5 flex flex-wrap gap-1.5">
@@ -466,7 +593,7 @@ export default function PhoneCallModal({ isOpen, onClose, onDataUpdated }) {
           
           {/* Mute Button */}
           <button 
-            onClick={() => { sounds.playClick(); setIsMuted(!isMuted); }}
+            onClick={toggleMute}
             className={`p-3.5 rounded-full border transition-all ${
               isMuted 
                 ? 'bg-amber-500/20 border-amber-500/40 text-amber-300' 

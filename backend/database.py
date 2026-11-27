@@ -3,12 +3,13 @@ NexovAI Voice AI Doctor Appointment Assistant
 Database Module: SQLite & In-Memory Store for Doctors, Slots, and Appointments
 """
 
+import os
 import sqlite3
 import threading
 from datetime import datetime, date, timedelta
 from typing import List, Dict, Any, Optional
 
-DB_PATH = "appointments.db"
+DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "appointments.db")
 _lock = threading.Lock()
 
 DEFAULT_DOCTORS = [

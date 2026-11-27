@@ -19,6 +19,10 @@ async def recv_agent_transcript(ws):
             print(f"  [SERVER EVENT]: {mtype} -> {msg.get('tool') or msg.get('appointment', {}).get('id')}")
 
 async def run_voice_flow_test():
+    import sys, os
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from database import seed_data
+    seed_data()  # Reset to fresh seed data
     uri = "ws://127.0.0.1:8000/ws/call"
     print("=" * 60)
     print("STARTING END-TO-END VOICE CALL SIMULATION TEST")
@@ -67,15 +71,27 @@ async def run_voice_flow_test():
         print(f"[CLARA (Booking Finalized)]: {book_confirmed}\n")
         assert "confirmed" in book_confirmed.lower() or "APT-" in book_confirmed
 
-        # Step 5: Test cancellation in the same conversation
-        caller_cancel = "Actually, I need to cancel my appointment for 9876543210"
-        print(f"[CALLER]: {caller_cancel}")
-        await ws.send(json.dumps({"type": "speech_utterance", "text": caller_cancel}))
+        # Step 5: Test multi-turn cancellation flow (where caller initially doesn't provide phone number)
+        print("\n--- Testing Multi-Turn Cancellation with Context Memory ---")
+        caller_cancel_initial = "I need to cancel my appointment."
+        print(f"[CALLER]: {caller_cancel_initial}")
+        await ws.send(json.dumps({"type": "speech_utterance", "text": caller_cancel_initial}))
         
-        cancel_req = await recv_agent_transcript(ws)
-        print(f"[CLARA (Cancel Confirmation)]: {cancel_req}\n")
+        cancel_prompt = await recv_agent_transcript(ws)
+        print(f"[CLARA (Asks for Phone)]: {cancel_prompt}\n")
+        assert "phone number" in cancel_prompt.lower()
         
-        caller_confirm_cancel = "Yes, correct, cancel it."
+        # Caller responds with phone number
+        caller_phone_reply = "My phone number is 9876543210"
+        print(f"[CALLER]: {caller_phone_reply}")
+        await ws.send(json.dumps({"type": "speech_utterance", "text": caller_phone_reply}))
+        
+        cancel_verify = await recv_agent_transcript(ws)
+        print(f"[CLARA (Reads Back Phone for Confirmation)]: {cancel_verify}\n")
+        assert "9" in cancel_verify and ("verify" in cancel_verify.lower() or "correct" in cancel_verify.lower())
+        
+        # Caller confirms verbally
+        caller_confirm_cancel = "Yes, cancel it."
         print(f"[CALLER]: {caller_confirm_cancel}")
         await ws.send(json.dumps({"type": "speech_utterance", "text": caller_confirm_cancel}))
         
