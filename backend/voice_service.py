@@ -163,18 +163,29 @@ def format_human_slots(slots: list, requested_doctor: Optional[str] = None) -> s
     # Replace Dr. with Doctor in speech
     doctor_speech = doctor_name.replace("Dr.", "Doctor").replace("Dr ", "Doctor ")
 
-    # Deduplicate time slots while preserving order and stripping leading zeros
-    unique_times = []
+    primary_date = target_slots[0].get("slot_date", "")
+    date_human = format_human_date(primary_date)
+
+    # Deduplicate time slots for the primary date, sort chronologically, and strip leading zeros
+    from datetime import datetime as _dt
+    unique_raw = []
     seen = set()
     for s in target_slots:
+        if s.get("slot_date", "") != primary_date:
+            continue
         t = s.get("time_slot", "").strip()
-        if t.startswith("0"):
-            t = t[1:]
         if t and t not in seen:
             seen.add(t)
-            unique_times.append(t)
-            
-    date_human = format_human_date(target_slots[0].get("slot_date", ""))
+            unique_raw.append(t)
+
+    def _parse_time(ts: str):
+        try:
+            return _dt.strptime(ts, "%I:%M %p")
+        except Exception:
+            return _dt.max
+
+    unique_raw.sort(key=_parse_time)
+    unique_times = [t[1:] if t.startswith("0") else t for t in unique_raw]
     
     if not unique_times:
         return f"{doctor_speech} has no remaining openings {date_human}."
@@ -183,7 +194,7 @@ def format_human_slots(slots: list, requested_doctor: Optional[str] = None) -> s
     elif len(unique_times) == 2:
         time_text = f"{unique_times[0]} and {unique_times[1]}"
     else:
-        time_text = f"{', '.join(unique_times[:2])}, and {unique_times[2]}"
+        time_text = f"{', '.join(unique_times[:-1])}, and {unique_times[-1]}"
         
     return f"{doctor_speech} has available openings {date_human} at {time_text}. Would you like to book one of these slots?"
 
